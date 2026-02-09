@@ -116,9 +116,10 @@ async function handler(req: Request, ctx: { params: Promise<{ path: string[] }> 
       // In development, return mock response for chat endpoints when backend not configured
       if (isDevelopment() && transformedPath.includes('/chat')) {
         console.log(`[Proxy] Backend not configured, returning mock response for chat: ${transformedPath}`);
+        const now = new Date().toISOString();
         return NextResponse.json({
           conversation_id: 1,
-          response: "I'm in development mode without a backend connection, but I can still help! I have limited functionality, but you can ask me about task management. What would you like to do?",
+          response: `[DEV MODE] Mock response at ${now}. I'm in development mode without a backend connection. How can I help you with your tasks?`,
           has_tools_executed: false,
           tool_results: [],
           message_id: null

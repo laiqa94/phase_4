@@ -162,7 +162,9 @@ const Chatbot = ({ userId }: { userId: number }) => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputValue.trim() || isLoading) return;
+    if (!inputValue.trim() || isLoading) {
+      return;
+    }
 
     const userMessage: Message = {
       id: Date.now(),
@@ -178,18 +180,14 @@ const Chatbot = ({ userId }: { userId: number }) => {
     setIsLoading(true);
 
     try {
-      console.log('Sending message to chatbot:', messageToSend);
-      
       const request: ChatRequest = {
         message: messageToSend,
       };
 
       const response = await sendChatMessage(userId, request);
       
-      console.log('Received chatbot response:', response);
-
-      if (!response || !response.response) {
-        console.warn('Empty response received from chatbot');
+      if (!response || typeof response !== 'object') {
+        console.warn('[Chatbot] Invalid response:', response);
         const emptyMessage: Message = {
           id: Date.now() + 1,
           role: 'assistant',
@@ -197,20 +195,36 @@ const Chatbot = ({ userId }: { userId: number }) => {
           timestamp: new Date().toISOString(),
         };
         setMessages(prev => [...prev, emptyMessage]);
+        setIsLoading(false);
         return;
       }
 
+      if (!response.response) {
+        console.warn('[Chatbot] Empty response text:', response);
+        const emptyMessage: Message = {
+          id: Date.now() + 1,
+          role: 'assistant',
+          content: 'I did not receive a proper response. Please try again.',
+          timestamp: new Date().toISOString(),
+        };
+        setMessages(prev => [...prev, emptyMessage]);
+        setIsLoading(false);
+        return;
+      }
+
+      // Ensure response.response is a string
+      const responseText = typeof response.response === 'string' ? response.response : String(response.response);
+      
       const aiMessage: Message = {
         id: Date.now() + 1,
         role: 'assistant',
-        content: response.response,
+        content: responseText,
         timestamp: new Date().toISOString(),
       };
 
       const newMessages = [aiMessage];
 
       if (response.tool_results && response.tool_results.length > 0) {
-        console.log('Tool results received:', response.tool_results);
         response.tool_results.forEach((toolResult) => {
           if (toolResult.result?.message) {
             const toolResultMessage: Message = {
@@ -226,15 +240,13 @@ const Chatbot = ({ userId }: { userId: number }) => {
 
       setMessages(prev => [...prev, ...newMessages]);
     } catch (error) {
-      console.error('Error sending message:', error);
-
+      console.error('[Chatbot] Error in handleSubmit:', error);
       const errorMessage: Message = {
         id: Date.now() + 1,
         role: 'assistant',
         content: `Error: ${error instanceof Error ? error.message : 'Unknown error occurred'}. Please try again.`,
         timestamp: new Date().toISOString(),
       };
-
       setMessages(prev => [...prev, errorMessage]);
     } finally {
       setIsLoading(false);
@@ -253,7 +265,7 @@ const Chatbot = ({ userId }: { userId: number }) => {
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-50">
+    <div className="fixed bottom-6 right-6 z-50" data-testid="chatbot-widget">
       {/* Chat Toggle Button with Gradient and Animation */}
       {!isOpen && (
         <button
