@@ -5,6 +5,56 @@ function isDevelopment() {
   return process.env.NODE_ENV !== 'production';
 }
 
+function generateMockChatResponse(body: string): { conversation_id: number; response: string; has_tools_executed: boolean; tool_results: never[]; message_id: null } {
+  let userMessage = '';
+  try {
+    const parsed = JSON.parse(body);
+    userMessage = (parsed.message || '').toLowerCase().trim();
+  } catch { /* ignore parse errors */ }
+
+  let response = '';
+  const words = userMessage.split(/\s+/);
+  const greetings = ['hello', 'hi', 'hey', 'salam', 'namaste', 'assalam'];
+  const greetingPhrases = ['good morning', 'good afternoon', 'good evening'];
+  const helpWords = ['help', 'madad', 'capabilities'];
+  const helpPhrases = ['what can you do', 'kya kar sakte'];
+  const addWords = ['add', 'create', 'banao', 'banana', 'naya'];
+  const addPhrases = ['new task', 'add karo'];
+  const listWords = ['show', 'list', 'view', 'dikhao', 'dikha', 'batao'];
+  const listPhrases = ['mere task', 'my task', 'mera kaam'];
+  const completeWords = ['complete', 'done', 'finish', 'khatam'];
+  const completePhrases = ['ho gaya', 'mark done'];
+  const deleteWords = ['delete', 'remove', 'hatao', 'nikalo', 'mita'];
+
+  const matchesWord = (wordList: string[]) => words.some(w => wordList.includes(w));
+  const matchesPhrase = (phraseList: string[]) => phraseList.some(p => userMessage.includes(p));
+
+  if (matchesWord(greetings) || matchesPhrase(greetingPhrases)) {
+    response = "Hello! I'm your AI task assistant. I can help you manage your tasks - add new ones, view your list, mark them complete, or delete them. What would you like to do?";
+  } else if (matchesWord(helpWords) || matchesPhrase(helpPhrases)) {
+    response = "I can help you with:\n\n- Add new tasks (e.g., 'add task buy groceries')\n- View your tasks (e.g., 'show my tasks')\n- Complete tasks (e.g., 'complete task 1')\n- Delete tasks (e.g., 'delete task 2')\n- Update tasks (e.g., 'update task 1 title')\n\nJust tell me what you need!";
+  } else if (matchesWord(addWords) || matchesPhrase(addPhrases)) {
+    const title = userMessage.replace(/add|create|new|task|banao|banana|karo|naya|please/gi, '').trim() || 'New Task';
+    response = `I'd add the task "${title}" for you, but the backend server isn't running right now. Please start the backend server at localhost:8000 to enable task operations.`;
+  } else if (matchesWord(listWords) || matchesPhrase(listPhrases)) {
+    response = "I'd show your tasks, but the backend server isn't running. Please start the backend at localhost:8000 to view your tasks.";
+  } else if (matchesWord(completeWords) || matchesPhrase(completePhrases)) {
+    response = "I'd mark that task as complete, but the backend server isn't running. Please start the backend at localhost:8000.";
+  } else if (matchesWord(deleteWords)) {
+    response = "I'd delete that task, but the backend server isn't running. Please start the backend at localhost:8000.";
+  } else {
+    response = `I understand: "${userMessage || 'your message'}". I'm your task management assistant! I can add, view, complete, update, or delete tasks. What would you like to do?`;
+  }
+
+  return {
+    conversation_id: 1,
+    response,
+    has_tools_executed: false,
+    tool_results: [],
+    message_id: null
+  };
+}
+
 function baseUrl() {
   // First try API_BASE_URL (server-side env var)
   const url = process.env.API_BASE_URL;
@@ -28,17 +78,22 @@ async function handler(req: Request, ctx: { params: Promise<{ path: string[] }> 
 
     let transformedPath = `/${path.join("/")}`;
     console.log(`[Proxy] DEBUG: Initial transformedPath:`, transformedPath);
-    
-    // Handle chat endpoints
-    if (transformedPath.match(/^\/\d+\/chat$/)) {
-      transformedPath = transformedPath.replace(/^\/(\d+)\/chat$/, '/api/v1/$1/chat');
+
+    // Check if path already has /api/v1/ prefix to avoid duplication
+    if (transformedPath.startsWith('/api/v1/')) {
+      // Already has correct prefix - keep as is
+      transformedPath = transformedPath;
     }
-    // Handle new conversation endpoints
+    // Handle chat endpoints (e.g., /1/chat -> /api/v1/1/chat)
+    else if (transformedPath.match(/^\/\d+\/chat$/)) {
+      transformedPath = `/api/v1${transformedPath}`;
+    }
+    // Handle new conversation endpoints (e.g., /1/new_conversation -> /api/v1/1/new_conversation)
     else if (transformedPath.match(/^\/\d+\/new_conversation$/)) {
-      transformedPath = transformedPath.replace(/^\/(\d+)\/new_conversation$/, '/api/v1/$1/new_conversation');
+      transformedPath = `/api/v1${transformedPath}`;
     }
-    // Handle conversation history endpoints
-    else if (transformedPath.match(/^\/conversations\/\d+\/\d+$/)) {
+    // Handle conversation history endpoints (e.g., /1/conversations/123 -> /api/v1/1/conversations/123)
+    else if (transformedPath.match(/^\/\d+\/conversations\/\d+$/)) {
       transformedPath = `/api/v1${transformedPath}`;
     }
     // Handle /me endpoint
@@ -54,12 +109,7 @@ async function handler(req: Request, ctx: { params: Promise<{ path: string[] }> 
     else if (transformedPath.startsWith('/tasks')) {
       transformedPath = `/api/v1${transformedPath}`;
     }
-    // Handle /api/v1/ endpoints (already have /api/v1 prefix - keep as is)
-    else if (transformedPath.startsWith('/api/v1/')) {
-      // Keep as is - already has correct prefix
-      transformedPath = transformedPath;
-    }
-    // Handle /api/ endpoints (add /v1/ prefix)
+    // Handle /api/ endpoints (add /v1/ prefix if missing)
     else if (transformedPath.startsWith('/api/')) {
       transformedPath = transformedPath.replace('/api/', '/api/v1/');
     }
@@ -113,28 +163,35 @@ async function handler(req: Request, ctx: { params: Promise<{ path: string[] }> 
         return NextResponse.json({ items: mockTasks }, { status: 200 });
       }
       
-      // In development, return mock response for chat endpoints when backend not configured
-      if (isDevelopment() && transformedPath.includes('/chat')) {
-        console.log(`[Proxy] Backend not configured, returning mock response for chat: ${transformedPath}`);
-        const now = new Date().toISOString();
+      // In development, return mock response for conversation history when backend not configured
+      if (isDevelopment() && transformedPath.includes('/conversations/')) {
+        console.log(`[Proxy] Backend not configured, returning mock response for conversations: ${transformedPath}`);
         return NextResponse.json({
           conversation_id: 1,
-          response: `[DEV MODE] Mock response at ${now}. I'm in development mode without a backend connection. How can I help you with your tasks?`,
-          has_tools_executed: false,
-          tool_results: [],
-          message_id: null
+          title: "New Chat",
+          messages: []
         }, { status: 200 });
+      }
+
+      // In development, return intelligent mock response for chat endpoints when backend not configured
+      if (isDevelopment() && transformedPath.includes('/chat')) {
+        console.log(`[Proxy] Backend not configured, returning mock response for chat: ${transformedPath}`);
+        return NextResponse.json(generateMockChatResponse(requestBody), { status: 200 });
       }
       
       return NextResponse.json({ error: "API backend not configured" }, { status: 503 });
     }
     
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
       res = await fetch(`${apiBaseUrl}${transformedPath}`, {
         method: req.method,
         headers,
         body: req.method === "GET" || req.method === "HEAD" ? undefined : requestBody,
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
       
       // Debug logging for chat endpoints
       if (transformedPath.includes('/chat')) {
@@ -171,16 +228,20 @@ async function handler(req: Request, ctx: { params: Promise<{ path: string[] }> 
         return NextResponse.json({ items: mockTasks }, { status: 200 });
       }
       
-      // For chat endpoints, return mock response
-      if (transformedPath.includes('/chat')) {
-        console.log(`[Proxy] Network error for chat endpoint, returning mock response for: ${transformedPath}`);
+      // For conversation history, return mock response on network error
+      if (transformedPath.includes('/conversations/')) {
+        console.log(`[Proxy] Network error, returning mock data for conversations: ${transformedPath}`);
         return NextResponse.json({
           conversation_id: 1,
-          response: "I'm having trouble connecting to the backend, but I'm still here to help! I can assist you with your tasks. What would you like to do?",
-          has_tools_executed: false,
-          tool_results: [],
-          message_id: null
+          title: "New Chat",
+          messages: []
         }, { status: 200 });
+      }
+
+      // For chat endpoints, return intelligent mock response
+      if (transformedPath.includes('/chat')) {
+        console.log(`[Proxy] Network error for chat endpoint, returning mock response for: ${transformedPath}`);
+        return NextResponse.json(generateMockChatResponse(requestBody), { status: 200 });
       }
       
       throw new Error(`Failed to connect to backend: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);

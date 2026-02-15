@@ -134,7 +134,7 @@ export async function startNewConversation(userId: number, request: NewConversat
  * Get conversation history
  */
 export async function getConversationHistory(userId: number, conversationId: number): Promise<ConversationHistoryResponse> {
-  return apiFetch<ConversationHistoryResponse>(`/conversations/${userId}/${conversationId}`, {
+  return apiFetch<ConversationHistoryResponse>(`/${userId}/conversations/${conversationId}`, {
     method: 'GET',
   });
 }

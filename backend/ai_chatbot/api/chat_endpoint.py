@@ -8,11 +8,21 @@ from fastapi.security import HTTPBearer
 from sqlmodel import Session
 from typing import Optional
 from pydantic import BaseModel
+import uuid
+
+import logging
 
 from ..database.engine import get_session
 from ..middleware.jwt_middleware import JWTService
-from ..agent.agent import TodoAgent
-from ..database.repositories import ConversationRepository, MessageRepository
+# Import repositories at top level to avoid circular import issues
+try:
+    from ..database.repositories import ConversationRepository, MessageRepository
+    logger.info("Import SUCCESS: ConversationRepository, MessageRepository loaded")
+except ImportError as e:
+    logger.error("Import FAILED: ConversationRepository - %s", str(e))
+    ConversationRepository = None
+    MessageRepository = None
+from ..errors import build_error_response, ErrorCode
 
 # Import task models and services from main app
 import sys
@@ -23,10 +33,24 @@ from app.models.task import Task, TaskCreate, TaskUpdate
 from app.services.task import create_task, get_tasks_by_owner, get_task_by_id, update_task, delete_task, toggle_task_completion
 from app.models.user import User
 
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 security = HTTPBearer()
-print("Chat router created")
+
+
+class ToolCall(BaseModel):
+    """Structured model for individual tool call results (T019)"""
+    tool_name: str
+    arguments: dict = {}
+    result: dict = {}
+
+
+class ErrorResponse(BaseModel):
+    """Structured error response model (T020)"""
+    error: str
+    message: str
+    retry_after: Optional[int] = None
 
 
 class ChatRequest(BaseModel):
@@ -40,13 +64,14 @@ class ChatResponse(BaseModel):
     conversation_id: int
     response: str
     has_tools_executed: bool
-    tool_results: list
+    tool_results: list[ToolCall] = []
     message_id: Optional[int] = None
 
 
 @router.get("/testchat")
 def test_chat():
     return {"message": "chat test"}
+
 
 @router.post("/{user_id}/chat")
 def chat(
@@ -67,12 +92,55 @@ def chat(
     Returns:
         ChatResponse with AI response and tool execution results
     """
+    request_id = str(uuid.uuid4())[:8]
     try:
+        # Structured request logging (T037)
+        logger.info(
+            "chat_request: request_id=%s user_id=%s conversation_id=%s",
+            request_id, user_id, request.conversation_id
+        )
+
         # Verify that the user ID in the token matches the one in the path
         if authenticated_user_id != user_id:
+            logger.warning(
+                "chat_auth_mismatch: request_id=%s path_user=%s token_user=%s",
+                request_id, user_id, authenticated_user_id
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You are not authorized to access this resource"
+            )
+
+        # T048: Validate conversation ownership when conversation_id is provided
+        # Check if ConversationRepository is available before using it
+        if not ConversationRepository:
+            logger.error("ConversationRepository is None - import failed")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Internal server error: repository not loaded"
+            )
+            
+        if request.conversation_id:
+            conversation_repo = ConversationRepository(session)
+            conversation = conversation_repo.get_conversation_by_id(
+                request.conversation_id, user_id
+            )
+            if not conversation:
+                logger.warning(
+                    "chat_conversation_not_found: request_id=%s user_id=%s conversation_id=%s",
+                    request_id, user_id, request.conversation_id
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Conversation not found"
+                )
+
+        # T049: Sanitize user input - limit message length
+        sanitized_message = request.message[:2000].strip()
+        if not sanitized_message:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Message cannot be empty"
             )
 
         # Create the AI agent
@@ -80,7 +148,7 @@ def chat(
 
         # Process the message
         result = agent.process_message(
-            user_message=request.message,
+            user_message=sanitized_message,
             user_id=user_id,
             conversation_id=request.conversation_id
         )
@@ -90,16 +158,15 @@ def chat(
         if conversation_id is None:
             # Create a new conversation if none exists
             try:
-                from ..database.repositories import ConversationRepository
-                conversation_repo = ConversationRepository(session)
-                conversation = conversation_repo.create_conversation(
-                    conversation_create={"title": "New Chat"},
-                    user_id=user_id
-                )
-                conversation_id = conversation.id
-            except Exception as e:
-                print(f"Error creating conversation: {e}")
-                # Use a default conversation ID if creation fails
+                if ConversationRepository:
+                    conversation_repo = ConversationRepository(session)
+                    conversation = conversation_repo.create_conversation(
+                        conversation_create={"title": "New Chat"},
+                        user_id=user_id
+                    )
+                    conversation_id = conversation.id
+            except Exception as conv_err:
+                logger.error("Failed to create conversation for user_id=%s: %s", user_id, str(conv_err))
                 conversation_id = 1
 
         # Ensure we never return None for conversation_id - EXTRA SAFETY
@@ -119,6 +186,12 @@ def chat(
             except (ValueError, TypeError):
                 safe_conversation_id = 1
 
+        logger.info(
+            "chat_response: request_id=%s user_id=%s conversation_id=%s tools_executed=%s",
+            request_id, user_id, safe_conversation_id,
+            result.get("has_tools_executed", False)
+        )
+
         from fastapi.responses import JSONResponse
         return JSONResponse(
             content={
@@ -133,17 +206,17 @@ def chat(
     except HTTPException:
         raise
     except Exception as e:
-        # DEBUG: Print the actual exception to see what's happening
-        print(f"DEBUG: Exception in chat endpoint: {e}")
-        import traceback
-        print(f"DEBUG: Full traceback: {traceback.format_exc()}")
+        logger.error(
+            "chat_error: request_id=%s user_id=%s error=%s",
+            request_id, user_id, str(e), exc_info=True
+        )
 
-        # Create a default response to avoid validation errors
+        error_info = build_error_response(ErrorCode.INTERNAL_ERROR)
         from fastapi.responses import JSONResponse
         return JSONResponse(
             content={
-                "conversation_id": 1,  # Default conversation ID
-                "response": "I'm sorry, I encountered an error processing your request.",
+                "conversation_id": 1,
+                "response": error_info["message"],
                 "has_tools_executed": False,
                 "tool_results": [],
                 "message_id": None
@@ -178,10 +251,10 @@ async def new_conversation(
         ChatResponse with AI response and tool execution results
     """
     try:
-        print(f"Chat endpoint: user_id from path: {user_id}, authenticated_user_id from token: {authenticated_user_id}")
+        logger.info("New conversation: user_id=%s", user_id)
         # Verify that the user ID in the token matches the one in the path
         if authenticated_user_id != user_id:
-            print(f"Chat endpoint: Authorization failed - user_id mismatch: path={user_id}, token={authenticated_user_id}")
+            logger.warning("Auth mismatch: path=%s, token=%s", user_id, authenticated_user_id)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You are not authorized to access this resource"
@@ -406,3 +479,19 @@ def complete_my_task(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error toggling task: {str(e)}")
+    task_id: int,
+    session: Session = Depends(get_main_session),
+    authenticated_user_id: int = Depends(JWTService.get_current_user_id)
+):
+    """Toggle task completion for the authenticated user"""
+    try:
+        task = get_task_by_id(session=session, task_id=task_id, owner_id=authenticated_user_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        updated = toggle_task_completion(session=session, db_task=task)
+        return updated
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error toggling task: {str(e)}")
+

@@ -1,0 +1,53 @@
+# Git
+.git
+.gitignore
+
+# Node
+node_modules
+frontend/node_modules
+
+# Python
+__pycache__
+*.pyc
+.venv
+venv
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Tests
+coverage
+.pytest_cache
+htmlcov
+
+# Build artifacts
+frontend/.next
+frontend/out
+dist
+build
+
+# Docker
+Dockerfile*
+docker-compose*
+.dockerignore
+
+# Specs and docs
+specs
+history
+.specify
+*.md

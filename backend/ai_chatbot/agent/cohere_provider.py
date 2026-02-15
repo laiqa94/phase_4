@@ -3,12 +3,28 @@ Cohere AI Provider for AI Todo Chatbot
 Handles communication with Cohere API
 """
 
+import logging
 import cohere
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from ..config import config
+from ..errors import build_error_response, ErrorCode
 import re
 from datetime import datetime
+
+try:
+    from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+    HAS_TENACITY = True
+except ImportError:
+    HAS_TENACITY = False
+
+try:
+    from circuitbreaker import circuit, CircuitBreakerError
+    HAS_CIRCUIT_BREAKER = True
+except ImportError:
+    HAS_CIRCUIT_BREAKER = False
+
+logger = logging.getLogger(__name__)
 
 
 class LanguageDetector:
@@ -479,7 +495,7 @@ class CohereProvider:
             kwargs["tools"] = tools
 
         try:
-            response = self.client.chat(**kwargs)
+            response = self._call_cohere_api(**kwargs)
             return {
                 "text": response.text,
                 "finish_reason": getattr(response, 'finish_reason', 'COMPLETE'),
@@ -487,11 +503,50 @@ class CohereProvider:
                 "meta": getattr(response, 'meta', {})
             }
         except Exception as e:
+            logger.error("Cohere API error: %s", str(e))
+            error_info = build_error_response(ErrorCode.AI_UNAVAILABLE)
             return {
                 "error": str(e),
-                "text": "Sorry, I encountered an error processing your request. Please try again.",
+                "text": error_info["message"],
                 "finish_reason": "ERROR"
             }
+
+    def _call_cohere_api(self, **kwargs):
+        """
+        Call Cohere API with retry and circuit breaker protection.
+        Falls back gracefully if tenacity/circuitbreaker are not installed.
+        """
+        if HAS_TENACITY and HAS_CIRCUIT_BREAKER:
+            return self._call_with_resilience(**kwargs)
+        elif HAS_TENACITY:
+            return self._call_with_retry(**kwargs)
+        else:
+            return self.client.chat(**kwargs)
+
+    def _call_with_retry(self, **kwargs):
+        """Call with tenacity retry only."""
+        @retry(
+            stop=stop_after_attempt(3),
+            wait=wait_exponential(multiplier=1, min=2, max=10),
+            retry=retry_if_exception_type((TimeoutError, ConnectionError)),
+            reraise=True,
+        )
+        def _do_call():
+            return self.client.chat(**kwargs)
+        return _do_call()
+
+    def _call_with_resilience(self, **kwargs):
+        """Call with both circuit breaker and retry."""
+        @circuit(failure_threshold=5, recovery_timeout=60)
+        @retry(
+            stop=stop_after_attempt(3),
+            wait=wait_exponential(multiplier=1, min=2, max=10),
+            retry=retry_if_exception_type((TimeoutError, ConnectionError)),
+            reraise=True,
+        )
+        def _do_call():
+            return self.client.chat(**kwargs)
+        return _do_call()
 
     def generate(self,
                  prompt: str,

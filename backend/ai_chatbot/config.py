@@ -42,11 +42,13 @@ class Config:
     @classmethod
     def validate_config(cls) -> bool:
         """Validate that required configuration is present"""
+        import logging
+        logger = logging.getLogger(__name__)
         # For development, allow placeholder values
         if not cls.COHERE_API_KEY:
-            print("WARNING: COHERE_API_KEY is not set. Using development mode.")
+            logger.warning("COHERE_API_KEY is not set. Using development mode.")
         elif cls.COHERE_API_KEY == "your-cohere-api-key-here":
-            print("WARNING: Using default placeholder COHERE_API_KEY. Replace with a real key in production.")
+            logger.warning("Using default placeholder COHERE_API_KEY. Replace with a real key in production.")
         return True
 
 # Global config instance

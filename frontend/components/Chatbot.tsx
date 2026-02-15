@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { sendChatMessage, ChatRequest } from '@/lib/api';
+import { sendChatMessage, getConversationHistory, ChatRequest } from '@/lib/api';
 
 interface Message {
   id: number;
@@ -77,23 +77,69 @@ const Chatbot = ({ userId }: { userId: number }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<number | null>(null);
+  const [conversationId, setConversationId] = useState<number | null>(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const messagesEndRef = useRef<null | HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInterface | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
-  // Load message history from localStorage
+  // T083: Keyboard navigation — Escape to close, focus trap within panel
   useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsOpen(false);
+        return;
+      }
+      // Focus trap: Tab cycles between input and close button
+      if (e.key === 'Tab' && panelRef.current) {
+        const focusable = panelRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    // Auto-focus input when panel opens (T079)
+    setTimeout(() => inputRef.current?.focus(), 100);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
+
+  // T059: Load conversation_id and message history from localStorage on mount
+  useEffect(() => {
+    const savedConversationId = localStorage.getItem(`chat_conversation_id_${userId}`);
+    if (savedConversationId) {
+      setConversationId(parseInt(savedConversationId, 10));
+    }
     const savedMessages = localStorage.getItem(`chat_history_${userId}`);
     if (savedMessages) {
       setMessages(JSON.parse(savedMessages));
     }
   }, [userId]);
 
-  // Save messages to localStorage
+  // Save messages and conversation_id to localStorage
   useEffect(() => {
     if (messages.length > 0) {
       localStorage.setItem(`chat_history_${userId}`, JSON.stringify(messages));
     }
   }, [messages, userId]);
+
+  useEffect(() => {
+    if (conversationId) {
+      localStorage.setItem(`chat_conversation_id_${userId}`, String(conversationId));
+    }
+  }, [conversationId, userId]);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -182,9 +228,15 @@ const Chatbot = ({ userId }: { userId: number }) => {
     try {
       const request: ChatRequest = {
         message: messageToSend,
+        conversation_id: conversationId ?? undefined,
       };
 
       const response = await sendChatMessage(userId, request);
+
+      // T062: Store conversation_id from response
+      if (response?.conversation_id && response.conversation_id !== conversationId) {
+        setConversationId(response.conversation_id);
+      }
       
       if (!response || typeof response !== 'object') {
         console.warn('[Chatbot] Invalid response:', response);
@@ -257,21 +309,44 @@ const Chatbot = ({ userId }: { userId: number }) => {
     setInputValue(reply.value);
   };
 
-  const clearHistory = () => {
-    if (confirm('Are you sure you want to clear chat history?')) {
-      setMessages([]);
-      localStorage.removeItem(`chat_history_${userId}`);
-    }
+  // T063: New Conversation — clears conversation_id and message history
+  const startNewConversation = () => {
+    setMessages([]);
+    setConversationId(null);
+    localStorage.removeItem(`chat_history_${userId}`);
+    localStorage.removeItem(`chat_conversation_id_${userId}`);
   };
 
+  // T061: Load conversation history from backend when panel opens
+  const loadHistoryFromBackend = useCallback(async () => {
+    if (!conversationId || isLoadingHistory) return;
+    setIsLoadingHistory(true);
+    try {
+      const history = await getConversationHistory(userId, conversationId);
+      if (history?.messages?.length > 0) {
+        const backendMessages: Message[] = history.messages.map((msg, idx) => ({
+          id: msg.id || Date.now() + idx,
+          role: msg.role as 'user' | 'assistant',
+          content: msg.content,
+          timestamp: msg.timestamp || new Date().toISOString(),
+        }));
+        setMessages(backendMessages);
+      }
+    } catch {
+      // Backend history load failed — keep localStorage messages
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, [conversationId, userId, isLoadingHistory]);
+
   return (
-    <div className="fixed bottom-6 right-6 z-50" data-testid="chatbot-widget">
-      {/* Chat Toggle Button with Gradient and Animation */}
+    <div className={`${isOpen ? '' : 'fixed bottom-6 right-6'} z-50`} data-testid="chatbot-widget">
+      {/* T081: Chat Toggle Button — 56px min touch target for mobile */}
       {!isOpen && (
         <button
-          onClick={() => setIsOpen(true)}
-          className="relative group bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white p-4 rounded-full shadow-lg hover:shadow-xl transition-all duration-300 transform hover:scale-110 hover:-translate-y-1"
-          aria-label="Open chat"
+          onClick={() => { setIsOpen(true); loadHistoryFromBackend(); }}
+          className="relative group bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white p-4 rounded-full shadow-lg hover:shadow-xl transition-all duration-300 transform hover:scale-110 hover:-translate-y-1 min-w-[56px] min-h-[56px] flex items-center justify-center"
+          aria-label="Open chat assistant"
         >
           {/* Animated ring effect */}
           <span className="absolute inset-0 rounded-full bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 animate-ping opacity-20" />
@@ -300,12 +375,17 @@ const Chatbot = ({ userId }: { userId: number }) => {
         </button>
       )}
 
-      {/* Chat Window */}
+      {/* T078: Chat Window — responsive: mobile fullscreen, tablet 350px, desktop 400px */}
+      {/* T082: ARIA role="dialog", aria-label, aria-live on message list */}
       {isOpen && (
-        <div 
-          className="bg-white rounded-2xl shadow-2xl w-96 h-[32rem] flex flex-col overflow-hidden animate-in slide-in-from-bottom-10 fade-in duration-300"
-          style={{ 
-            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.05)' 
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-label="AI Chat Assistant"
+          aria-modal="true"
+          className="bg-white shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-10 fade-in duration-300 fixed inset-0 z-50 sm:inset-auto sm:bottom-6 sm:right-6 sm:w-[350px] sm:h-[32rem] sm:rounded-2xl md:w-[400px]"
+          style={{
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.05)'
           }}
         >
           {/* Header with Gradient */}
@@ -343,9 +423,10 @@ const Chatbot = ({ userId }: { userId: number }) => {
               </div>
               <div className="flex gap-2">
                 <button
-                  onClick={clearHistory}
-                  className="p-2 rounded-lg hover:bg-white/20 transition-colors"
-                  title="Clear chat history"
+                  onClick={startNewConversation}
+                  className="p-2 rounded-lg hover:bg-white/20 transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center"
+                  title="New conversation"
+                  aria-label="Start new conversation"
                 >
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
@@ -363,9 +444,11 @@ const Chatbot = ({ userId }: { userId: number }) => {
                   </svg>
                 </button>
                 <button
+                  ref={closeButtonRef}
                   onClick={() => setIsOpen(false)}
-                  className="p-2 rounded-lg hover:bg-white/20 transition-colors"
+                  className="p-2 rounded-lg hover:bg-white/20 transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center"
                   title="Close chat"
+                  aria-label="Close chat"
                 >
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
@@ -382,10 +465,22 @@ const Chatbot = ({ userId }: { userId: number }) => {
             </div>
           </div>
 
-          {/* Messages Container */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-gradient-to-b from-gray-50 to-white">
+          {/* T080/T082: Messages Container — responsive padding, aria-live for screen readers */}
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 sm:space-y-4 bg-gradient-to-b from-gray-50 to-white" aria-live="polite" aria-relevant="additions">
+            {/* Loading history spinner */}
+            {isLoadingHistory && (
+              <div className="flex justify-center items-center py-8">
+                <div className="flex gap-1">
+                  <div className="w-2 h-2 bg-indigo-500 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                  <div className="w-2 h-2 bg-purple-500 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                  <div className="w-2 h-2 bg-pink-500 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                </div>
+                <span className="ml-2 text-sm text-gray-600">Loading history...</span>
+              </div>
+            )}
+
             {/* Welcome message for empty state */}
-            {messages.length === 0 && (
+            {messages.length === 0 && !isLoadingHistory && (
               <div className="flex flex-col items-center justify-center h-full text-center py-8">
                 <div className="w-16 h-16 bg-gradient-to-br from-indigo-100 to-purple-100 rounded-full flex items-center justify-center mb-4">
                   <svg
@@ -449,12 +544,12 @@ const Chatbot = ({ userId }: { userId: number }) => {
                       ? 'bg-gradient-to-r from-blue-600 to-cyan-600 text-white rounded-2xl rounded-tr-sm'
                       : 'bg-white text-gray-800 rounded-2xl rounded-tl-sm border border-gray-100 shadow-sm'
                   } p-3`}>
-                    {/* Message content */}
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
+                    {/* T080: Message content — responsive text sizing and word-break for small screens */}
+                    <p className="text-sm sm:text-sm leading-relaxed whitespace-pre-wrap break-words">{message.content}</p>
                     
-                    {/* Timestamp */}
+                    {/* T084: Timestamp — WCAG AA contrast: gray-500 (5.6:1) replaces gray-400 (3:1) */}
                     <p className={`text-xs mt-1 ${
-                      message.role === 'user' ? 'text-white/70' : 'text-gray-400'
+                      message.role === 'user' ? 'text-white/80' : 'text-gray-500'
                     }`}>
                       {formatTime(message.timestamp)}
                     </p>
@@ -493,7 +588,7 @@ const Chatbot = ({ userId }: { userId: number }) => {
                     <div className="w-2.5 h-2.5 bg-purple-500 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
                     <div className="w-2.5 h-2.5 bg-pink-500 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
                   </div>
-                  <span className="text-xs text-gray-500">Thinking...</span>
+                  <span className="text-xs text-gray-600">Thinking...</span>
                 </div>
               </div>
             )}
@@ -517,14 +612,14 @@ const Chatbot = ({ userId }: { userId: number }) => {
             </div>
           )}
 
-          {/* Input Area */}
-          <form onSubmit={handleSubmit} className="border-t p-4 bg-white">
+          {/* T079: Input Area — safe area padding for mobile keyboards */}
+          <form onSubmit={handleSubmit} className="border-t p-3 sm:p-4 bg-white pb-[env(safe-area-inset-bottom,12px)]">
             <div className="flex gap-2 items-end">
-              {/* Voice Input Button */}
+              {/* T079: Voice Input Button — 44px min touch target */}
               <button
                 type="button"
                 onClick={toggleVoiceInput}
-                className={`p-2.5 rounded-xl transition-all duration-200 ${
+                className={`p-2.5 rounded-xl transition-all duration-200 min-w-[44px] min-h-[44px] flex items-center justify-center ${
                   isListening
                     ? 'bg-red-500 text-white animate-pulse shadow-lg shadow-red-500/30'
                     : 'bg-gray-100 text-gray-600 hover:bg-gray-200 hover:scale-105'
@@ -550,11 +645,13 @@ const Chatbot = ({ userId }: { userId: number }) => {
               {/* Text Input */}
               <div className="flex-1 relative">
                 <input
+                  ref={inputRef}
                   type="text"
                   value={inputValue}
                   onChange={(e) => setInputValue(e.target.value)}
                   placeholder="Type your message..."
-                  className="w-full px-4 py-2.5 pr-12 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all duration-200"
+                  className="w-full px-4 py-2.5 pr-12 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all duration-200 min-h-[44px] text-base sm:text-sm"
+                  aria-label="Chat message input"
                 />
                 {/* Character count or additional indicator */}
                 {inputValue.length > 0 && (
@@ -564,11 +661,11 @@ const Chatbot = ({ userId }: { userId: number }) => {
                 )}
               </div>
 
-              {/* Send Button */}
+              {/* T079: Send Button — 44px min touch target */}
               <button
                 type="submit"
                 disabled={!inputValue.trim() || isLoading}
-                className={`p-2.5 rounded-xl transition-all duration-200 ${
+                className={`p-2.5 rounded-xl transition-all duration-200 min-w-[44px] min-h-[44px] flex items-center justify-center ${
                   inputValue.trim() && !isLoading
                     ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white hover:shadow-lg hover:shadow-indigo-500/30 transform hover:scale-105'
                     : 'bg-gray-200 text-gray-400 cursor-not-allowed'

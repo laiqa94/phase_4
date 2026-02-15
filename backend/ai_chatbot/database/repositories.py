@@ -120,9 +120,16 @@ class MessageRepository:
         self.session = session
 
     def create_message(self, message_create: MessageCreate) -> Message:
-        """Create a new message in a conversation"""
+        """Create a new message in a conversation and update conversation.updated_at (T057)"""
         message = Message(**message_create.dict())
         self.session.add(message)
+
+        # T057: Update conversation.updated_at timestamp
+        conversation = self.session.get(Conversation, message_create.conversation_id)
+        if conversation:
+            conversation.updated_at = func.now()
+            self.session.add(conversation)
+
         self.session.commit()
         self.session.refresh(message)
         return message

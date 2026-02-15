@@ -1,0 +1,38 @@
+# T088: Frontend Dockerfile — multi-stage build for Next.js
+# Based on Next.js recommended Docker deployment
+
+# --- Stage 1: Install dependencies ---
+FROM node:20-alpine AS deps
+
+WORKDIR /app
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --only=production
+
+# --- Stage 2: Build ---
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ .
+RUN npm run build
+
+# --- Stage 3: Runtime ---
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Create non-root user
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+# Copy build artifacts and production dependencies
+COPY --from=builder /app/.next ./.next
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/package.json ./
+COPY --from=deps /app/node_modules ./node_modules
+
+USER appuser
+
+EXPOSE 3000
+
+CMD ["npm", "start"]

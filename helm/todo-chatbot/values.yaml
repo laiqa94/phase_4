@@ -1,0 +1,45 @@
+# T092: Helm values — configurable settings for todo-chatbot deployment
+
+backend:
+  replicaCount: 2
+  image:
+    repository: todo-chatbot-backend
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8000
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 250m
+      memory: 256Mi
+
+frontend:
+  replicaCount: 1
+  image:
+    repository: todo-chatbot-frontend
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    type: NodePort
+    port: 3000
+    nodePort: 30080
+  resources:
+    limits:
+      cpu: 300m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+cohere:
+  apiKey: "CHANGE_ME"
+
+database:
+  url: "sqlite:///./todo_app.db"
+
+jwt:
+  secret: "dev-secret-key"

@@ -4,6 +4,7 @@ Handles authentication and user context extraction
 """
 
 import os
+import logging
 from typing import Optional
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -16,6 +17,8 @@ sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 from ai_chatbot.database.engine import get_session
 from ai_chatbot.database.models import User
 from ai_chatbot.config import config
+
+logger = logging.getLogger(__name__)
 
 
 security = HTTPBearer()
@@ -56,7 +59,7 @@ class JWTService:
                 if token.startswith("Bearer "):
                     clean_token = token[7:]  # Remove "Bearer " prefix
 
-                print(f"Recognized mock token: {clean_token[:30]}...")
+                logger.debug("jwt_mock_token: token=%s...", clean_token[:30])
                 return {"sub": "test@example.com", "user_id": 1, "token_used": clean_token}
 
             payload = jwt.decode(
@@ -67,7 +70,7 @@ class JWTService:
             # In development mode, if JWT verification fails but we have a token-like string,
             # still return a mock payload to allow development to continue
             if os.getenv("NODE_ENV") != "production" and token and len(token) > 5:
-                print(f"JWT verification failed for token: {token[:20]}..., using mock data for development")
+                logger.debug("jwt_dev_fallback: token=%s...", token[:20])
                 return {"sub": "test@example.com", "user_id": 1, "token_used": token}
             return None
 
@@ -109,11 +112,11 @@ class JWTService:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-        print(f"JWT middleware: Received credentials: {credentials.credentials[:20] if credentials.credentials else 'None'}...")
+        logger.debug("jwt_credentials_received: token=%s...", credentials.credentials[:20] if credentials.credentials else "None")
         token_data = JWTService.verify_token(credentials.credentials)
-        print(f"JWT middleware: Token data: {token_data}")
+        logger.debug("jwt_token_data: user_id=%s", token_data.get("user_id") if token_data else None)
         if token_data is None:
-            print("JWT middleware: Token verification failed, raising 401")
+            logger.warning("jwt_verification_failed")
             raise credentials_exception
 
         # FIRST: Check if this is a mock token from development - return immediately to avoid database calls
@@ -162,7 +165,7 @@ class JWTService:
                     raise credentials_exception
                 return result[0]
             except Exception as e:
-                print(f"Database query error: {e}")
+                logger.error("jwt_db_query_error: %s", str(e))
                 # If database query fails, fall back to the safer approach
                 # This can happen if the database path is wrong or database is not initialized
                 # For mock tokens in development, return the mock user_id directly
@@ -186,7 +189,7 @@ class JWTService:
                     raise credentials_exception
                 return result
             except Exception as e:
-                print(f"SQLAlchemy query error: {e}")
+                logger.error("jwt_sqlalchemy_query_error: %s", str(e))
                 # For mock tokens in development, return the mock user_id directly
                 if token_data.get("user_id") == 1 and token_data.get("sub") == "test@example.com":
                     return token_data.get("user_id", 1)

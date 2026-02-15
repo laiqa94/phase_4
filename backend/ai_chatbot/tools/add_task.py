@@ -119,9 +119,8 @@ class AddTaskTool:
                 "message": f"Failed to add task: {str(e)}"
             }
         except Exception as e:
-            import traceback
-            print(f"DEBUG: Error in add_task: {str(e)}")
-            traceback.print_exc()
+            import logging
+            logging.getLogger(__name__).error("Error in add_task: %s", str(e), exc_info=True)
             return {
                 "success": False,
                 "error": str(e),

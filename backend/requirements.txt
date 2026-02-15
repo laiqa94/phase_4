@@ -10,3 +10,5 @@ python-multipart>=0.0.6
 PyJWT>=2.8.0
 cohere>=5.5.8
 python-dotenv>=1.0.0
+tenacity>=8.2.0
+circuitbreaker>=1.4.0
